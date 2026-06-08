@@ -99,6 +99,16 @@ func openListing(rawURL string) tea.Cmd {
 	})
 }
 
+func loadFavoriteVehicles(app App, budget float64) tea.Cmd {
+	return func() tea.Msg {
+		vehicles, err := app.FavoriteVehicles(budget)
+		if err != nil {
+			return errorMsg{err: err.Error()}
+		}
+		return favoriteVehiclesMsg{vehicles: vehicles}
+	}
+}
+
 func openURLCommand(rawURL string) *exec.Cmd {
 	switch runtime.GOOS {
 	case "darwin":

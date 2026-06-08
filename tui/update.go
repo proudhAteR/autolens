@@ -63,6 +63,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dealer.vehicles = msg.vehicles
 		m.dealer.cursor = 0
 
+	case favoriteVehiclesMsg:
+		m.dashboard.favoriteVehicles = msg.vehicles
+		if m.dashboard.favCursor >= len(msg.vehicles) {
+			m.dashboard.favCursor = maxInt(0, len(msg.vehicles)-1)
+		}
+
 	case vehicleDetailMsg:
 		m.vehicle.vehicle = msg.vehicle
 		m.vehicle.history = msg.history
@@ -136,18 +142,61 @@ func updateDashboard(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.search.cursor = 0
 		return m, textinput.Blink
 
+	case key.Matches(msg, m.keymap.filterFav):
+		m.dashboard.showFav = !m.dashboard.showFav
+		m.dashboard.favCursor = 0
+		if m.dashboard.showFav {
+			return m, loadFavoriteVehicles(m.app, m.budget)
+		}
+		m.dashboard.favoriteVehicles = nil
+
 	case key.Matches(msg, m.keymap.reports):
 		m.status = "Generating reports..."
 		return m, generateReports(m.app, m.budget)
 
 	case key.Matches(msg, m.keymap.enter):
-		if len(m.dashboard.dealers) > 0 {
+		if m.dashboard.showFav {
+			if len(m.dashboard.favoriteVehicles) > 0 {
+				idx := m.dashboard.favCursor
+				if idx >= len(m.dashboard.favoriteVehicles) {
+					idx = len(m.dashboard.favoriteVehicles) - 1
+				}
+				v := m.dashboard.favoriteVehicles[idx]
+				m.state = stateVehicle
+				m.vehicle = vehicleModel{vehicle: v}
+				return m, loadVehicleDetail(m.app, v.ID)
+			}
+		} else if len(m.dashboard.dealers) > 0 {
 			return selectDealer(m, m.dashboard.dealers[0])
 		}
 
+	case key.Matches(msg, m.keymap.favorite):
+		if m.dashboard.showFav && len(m.dashboard.favoriteVehicles) > 0 {
+			idx := m.dashboard.favCursor
+			if idx >= len(m.dashboard.favoriteVehicles) {
+				idx = len(m.dashboard.favoriteVehicles) - 1
+			}
+			v := m.dashboard.favoriteVehicles[idx]
+			if err := m.app.ToggleFavorite(v.ID); err == nil {
+				return m, loadFavoriteVehicles(m.app, m.budget)
+			}
+		}
+
 	default:
-		if ch := msg.String(); len(ch) == 1 && ch >= "1" && ch <= "9" {
-			idx := int(ch[0] - '1')
+		key := msg.String()
+		if m.dashboard.showFav {
+			switch key {
+			case "up", "k":
+				if m.dashboard.favCursor > 0 {
+					m.dashboard.favCursor--
+				}
+			case "down", "j":
+				if m.dashboard.favCursor < len(m.dashboard.favoriteVehicles)-1 {
+					m.dashboard.favCursor++
+				}
+			}
+		} else if len(key) == 1 && key >= "1" && key <= "9" {
+			idx := int(key[0] - '1')
 			if idx < len(m.dashboard.dealers) {
 				return selectDealer(m, m.dashboard.dealers[idx])
 			}
@@ -222,6 +271,10 @@ func updateDealer(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func updateVehicle(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keymap.back):
+		if m.dashboard.showFav {
+			m.state = stateDashboard
+			return m, loadFavoriteVehicles(m.app, m.budget)
+		}
 		m.state = stateDealer
 		return m, loadDealerVehicles(m.app, m.dealer.dealer.ID, m.budget)
 

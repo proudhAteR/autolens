@@ -30,13 +30,22 @@ func renderDashboard(m model) string {
 	}
 
 	sections = append(sections, renderStats(m, w))
-	if len(m.dashboard.dealers) > 0 {
+	if m.dashboard.showFav {
+		inner := maxInt(24, w-6)
+		sub := fmt.Sprintf("%d vehicles", len(m.dashboard.favoriteVehicles))
+		sections = append(sections, panelStyle.Width(w).Render(sectionTitle("Favorites", sub, inner)))
+		if len(m.dashboard.favoriteVehicles) > 0 {
+			sections = append(sections, renderVehicleTable(m.dashboard.favoriteVehicles, m.dashboard.favCursor, w, true))
+		} else {
+			sections = append(sections, panelStyle.Width(w).Render(dimText.Render("No favorites yet — mark vehicles with [f]")))
+		}
+	} else if len(m.dashboard.dealers) > 0 {
 		sections = append(sections, renderDashboardDealers(m.dashboard.dealers, w))
 	}
 	if m.status != "" {
 		sections = append(sections, renderStatus(m.status, w))
 	}
-	sections = append(sections, renderFooter("[1-9] select  |  [s] scrape  |  [/] search  |  [r] reports  |  [q] quit", w))
+	sections = append(sections, renderFooter("[1-9] select  |  [s] scrape  |  [/] search  |  [r] reports  |  [F] favs  |  [q] quit", w))
 
 	return pageStyle.Render(strings.Join(sections, "\n\n"))
 }

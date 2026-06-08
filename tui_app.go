@@ -14,7 +14,8 @@ func initApp(store *storage.Store) tui.App {
 		Dealers:        store.Dealers,
 		DealerVehicles: store.Vehicles,
 		Search:         store.SearchVehicles,
-		ToggleFavorite: store.ToggleFavorite,
+		ToggleFavorite:   store.ToggleFavorite,
+		FavoriteVehicles: store.FavoriteVehicles,
 		VehicleDetail: func(vehicleID int) (tui.Vehicle, []tui.PriceHistoryEntry, error) {
 			vehicle, err := store.VehicleByID(vehicleID)
 			if err != nil {

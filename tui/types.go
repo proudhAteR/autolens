@@ -11,8 +11,9 @@ type App struct {
 	Dealers         func() ([]Dealer, error)
 	DealerVehicles  func(dealerID int, budget float64) ([]Vehicle, error)
 	VehicleDetail   func(vehicleID int) (Vehicle, []PriceHistoryEntry, error)
-	Search          func(query string, budget float64) ([]Vehicle, error)
-	ToggleFavorite  func(vehicleID int) error
+	Search           func(query string, budget float64) ([]Vehicle, error)
+	ToggleFavorite   func(vehicleID int) error
+	FavoriteVehicles func(budget float64) ([]Vehicle, error)
 	Scrape          func(target CrawlTarget, budget float64) ScrapeResult
 	GenerateReports func(budget float64) (string, error)
 }

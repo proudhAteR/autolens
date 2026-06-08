@@ -360,6 +360,26 @@ func (s *Store) DashboardStats(budget float64) (models.Stats, error) {
 	return stats, nil
 }
 
+func (s *Store) FavoriteVehicles(budget float64) ([]models.VehicleRecord, error) {
+	rows, err := s.db.Query(`
+		SELECT v.id, v.dealer_id, v.vin, v.make, v.model, v.year,
+		       v.trim, v.price, v.km, v.transmission, v.drivetrain,
+		       v.engine, v.fuel, v.color, v.stock, v.features,
+		       v.financing, v.vehicle_url, v.is_favorite, v.first_seen, v.last_seen,
+		       d.display_name
+		FROM vehicles v
+		JOIN dealers d ON d.id = v.dealer_id
+		WHERE v.is_favorite = 1 AND v.price > 0 AND v.price <= ?
+		ORDER BY v.price ASC
+	`, budget)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return scanVehicles(rows)
+}
+
 func (s *Store) ToggleFavorite(vehicleID int) error {
 	_, err := s.db.Exec("UPDATE vehicles SET is_favorite = CASE WHEN is_favorite THEN 0 ELSE 1 END WHERE id = ?", vehicleID)
 	return err

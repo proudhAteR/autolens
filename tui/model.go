@@ -56,8 +56,9 @@ type (
 		inBudget   int
 		err        string
 	}
-	scrapeDoneMsg    struct{}
-	vehiclesMsg      struct{ vehicles []Vehicle }
+	scrapeDoneMsg       struct{}
+	vehiclesMsg         struct{ vehicles []Vehicle }
+	favoriteVehiclesMsg struct{ vehicles []Vehicle }
 	vehicleDetailMsg struct {
 		vehicle Vehicle
 		history []PriceHistoryEntry
@@ -98,14 +99,17 @@ type model struct {
 }
 
 type dashboardModel struct {
-	totalCars   int
-	totalBudget int
-	dealerCount int
-	lastScrape  string
-	dealers     []Dealer
-	spinner     spinner.Model
-	loading     bool
-	err         string
+	totalCars        int
+	totalBudget      int
+	dealerCount      int
+	lastScrape       string
+	dealers          []Dealer
+	favoriteVehicles []Vehicle
+	showFav          bool
+	favCursor        int
+	spinner          spinner.Model
+	loading          bool
+	err              string
 }
 
 type dealerModel struct {
