@@ -9,11 +9,11 @@ import (
 
 func initApp(store *storage.Store) tui.App {
 	return tui.App{
-		Targets:        scrapers.DefaultTargets,
-		Stats:          store.DashboardStats,
-		Dealers:        store.Dealers,
-		DealerVehicles: store.Vehicles,
-		Search:         store.SearchVehicles,
+		Targets:          scrapers.DefaultTargets,
+		Stats:            store.DashboardStats,
+		Dealers:          store.Dealers,
+		DealerVehicles:   store.Vehicles,
+		Search:           store.SearchVehicles,
 		ToggleFavorite:   store.ToggleFavorite,
 		FavoriteVehicles: store.FavoriteVehicles,
 		VehicleDetail: func(vehicleID int) (tui.Vehicle, []tui.PriceHistoryEntry, error) {

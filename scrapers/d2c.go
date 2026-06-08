@@ -2,18 +2,15 @@ package scrapers
 
 import (
 	"fmt"
-	"log"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"market/models"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/gocolly/colly"
 )
 
 var kmRegex = regexp.MustCompile(`([\d,]+)\s*KM`)
@@ -21,14 +18,16 @@ var kmRegex = regexp.MustCompile(`([\d,]+)\s*KM`)
 // scrapeD2C parses the Dealer.com-style inventory pages used by most targets.
 // The selectors are platform-specific, not dealer-specific; that keeps adding
 // another D2C dealer to a config change as long as the platform markup holds.
-func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
-	baseURL, _ := url.Parse(target.URL)
-	baseOrigin := ""
-	if baseURL != nil {
-		baseOrigin = fmt.Sprintf("%s://%s", baseURL.Scheme, baseURL.Host)
+func scrapeD2C(target models.CrawlTarget, budget float64) (models.DealerReport, error) {
+	doc, err := fetchDocument(target)
+	if err != nil {
+		return newD2CReport(target, budget, time.Now()), err
 	}
+	return parseD2CDocument(doc, target, budget, time.Now()), nil
+}
 
-	report := models.DealerReport{
+func newD2CReport(target models.CrawlTarget, budget float64, now time.Time) models.DealerReport {
+	return models.DealerReport{
 		Dealer: models.DealerInfo{
 			Name:      target.Name,
 			URL:       target.URL,
@@ -36,45 +35,40 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 			Location:  inferLocation(target.Name),
 			PriceNote: "Pre-tax; Quebec TVQ + TPS ≈ 14.975% adds ~$1,200–$2,200",
 		},
-		Date:   time.Now(),
+		Date:   now,
 		Budget: budget,
 	}
+}
 
-	var mu sync.Mutex
+func parseD2CDocument(doc *goquery.Document, target models.CrawlTarget, budget float64, now time.Time) models.DealerReport {
+	report := newD2CReport(target, budget, now)
+	baseOrigin := origin(target.URL)
 	vehicleIDs := make(map[string]bool)
 
-	c := colly.NewCollector(
-		colly.AllowedDomains(allowedDomains([]models.CrawlTarget{target})...),
-		colly.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
-	)
-
-	c.OnHTML("li.carBoxWrapper", func(e *colly.HTMLElement) {
-		carID, exists := e.DOM.Attr("data-carid")
+	doc.Find("li.carBoxWrapper").Each(func(_ int, card *goquery.Selection) {
+		carID, exists := card.Attr("data-carid")
 		if !exists || carID == "" {
 			return
 		}
 
-		mu.Lock()
 		if vehicleIDs[carID] {
-			mu.Unlock()
 			return
 		}
 		vehicleIDs[carID] = true
 		report.TotalCount++
-		mu.Unlock()
 
 		v := models.Vehicle{}
 
-		e.DOM.Find("a.carTitle").Each(func(_ int, s *goquery.Selection) {
+		card.Find("a.carTitle").Each(func(_ int, s *goquery.Selection) {
 			if href, exists := s.Attr("href"); exists {
 				v.URL = resolveURL(baseOrigin, href)
 			}
 		})
 
-		e.DOM.Find("span.divMake").Each(func(_ int, s *goquery.Selection) {
+		card.Find("span.divMake").Each(func(_ int, s *goquery.Selection) {
 			v.Make = strings.TrimSpace(s.Text())
 		})
-		e.DOM.Find("span.divModelYear").Each(func(_ int, s *goquery.Selection) {
+		card.Find("span.divModelYear").Each(func(_ int, s *goquery.Selection) {
 			parts := strings.Fields(strings.TrimSpace(s.Text()))
 			if len(parts) >= 2 {
 				yr, err := strconv.Atoi(parts[0])
@@ -84,11 +78,11 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 				v.Model = strings.Join(parts[1:], " ")
 			}
 		})
-		e.DOM.Find("span.divTrim").Each(func(_ int, s *goquery.Selection) {
+		card.Find("span.divTrim").Each(func(_ int, s *goquery.Selection) {
 			v.Trim = strings.TrimSpace(s.Text())
 		})
 
-		e.DOM.Find("span.dollarsigned.p-base").Each(func(_ int, s *goquery.Selection) {
+		card.Find("span.dollarsigned.p-base").Each(func(_ int, s *goquery.Selection) {
 			priceStr := strings.ReplaceAll(strings.TrimSpace(s.Text()), ",", "")
 			price, err := strconv.ParseFloat(priceStr, 64)
 			if err == nil {
@@ -96,7 +90,7 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 			}
 		})
 
-		e.DOM.Find("span.s-desc").Each(func(_ int, s *goquery.Selection) {
+		card.Find("span.s-desc").Each(func(_ int, s *goquery.Selection) {
 			text := strings.TrimSpace(s.Text())
 			if m := kmRegex.FindStringSubmatch(text); len(m) > 1 {
 				kmStr := strings.ReplaceAll(m[1], ",", "")
@@ -110,7 +104,7 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 		})
 
 		tooltipID := fmt.Sprintf("info-tooltip-%s", carID)
-		e.DOM.Find("#" + tooltipID).Each(func(_ int, tip *goquery.Selection) {
+		card.Find(fmt.Sprintf("[id=%q]", tooltipID)).Each(func(_ int, tip *goquery.Selection) {
 			tip.Find("div.box-lc").Each(func(_ int, row *goquery.Selection) {
 				label := strings.TrimSpace(row.Find("span:first-child").Text())
 				value := strings.TrimSpace(row.Find("span:last-child").Text())
@@ -133,7 +127,7 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 			})
 		})
 
-		e.DOM.Find("input[name=vehicledata]").Each(func(_ int, inp *goquery.Selection) {
+		card.Find("input[name=vehicledata]").Each(func(_ int, inp *goquery.Selection) {
 			if vin, exists := inp.Attr("data-vin"); exists {
 				v.VIN = vin
 			}
@@ -145,26 +139,18 @@ func scrapeD2C(target models.CrawlTarget, budget float64) models.DealerReport {
 			}
 		})
 
-		e.DOM.Find("a[href*='calculator']").Each(func(_ int, s *goquery.Selection) {
+		if v.Stock == "" {
+			v.Stock = carID
+		}
+
+		card.Find("a[href*='calculator']").Each(func(_ int, s *goquery.Selection) {
 			v.Financing = strings.TrimSpace(s.Text())
 		})
 
 		if v.Price > 0 && v.Price <= budget {
-			mu.Lock()
 			report.Vehicles = append(report.Vehicles, v)
-			mu.Unlock()
 		}
 	})
-
-	c.OnRequest(func(r *colly.Request) {
-		log.Printf("Visiting: %s", r.URL.String())
-	})
-
-	if err := c.Visit(target.URL); err != nil {
-		log.Printf("Error visiting %s: %v", target.URL, err)
-		return report
-	}
-	c.Wait()
 
 	return report
 }
@@ -217,6 +203,14 @@ func inferLocation(name string) string {
 		return "Sorel-Tracy, QC"
 	}
 	return ""
+}
+
+func origin(rawURL string) string {
+	baseURL, err := url.Parse(rawURL)
+	if err != nil || baseURL.Scheme == "" || baseURL.Host == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s://%s", baseURL.Scheme, baseURL.Host)
 }
 
 func resolveURL(baseOrigin, href string) string {

@@ -1,19 +1,14 @@
 package scrapers
 
 import (
-	"fmt"
-	"log"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"market/models"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/gocolly/colly"
 )
 
 var sm360KmRegex = regexp.MustCompile(`([\d,]+)\s*KM`)
@@ -21,14 +16,16 @@ var sm360KmRegex = regexp.MustCompile(`([\d,]+)\s*KM`)
 // scrapeSM360 handles the Solutions Medias 360 inventory template. These pages
 // expose listings as inventory-list-layout-alpha articles instead of the D2C
 // carBoxWrapper cards, which is why SM360 is a separate scraper kind.
-func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport {
-	baseURL, _ := url.Parse(target.URL)
-	baseOrigin := ""
-	if baseURL != nil {
-		baseOrigin = fmt.Sprintf("%s://%s", baseURL.Scheme, baseURL.Host)
+func scrapeSM360(target models.CrawlTarget, budget float64) (models.DealerReport, error) {
+	doc, err := fetchDocument(target)
+	if err != nil {
+		return newSM360Report(target, budget, time.Now()), err
 	}
+	return parseSM360Document(doc, target, budget, time.Now()), nil
+}
 
-	report := models.DealerReport{
+func newSM360Report(target models.CrawlTarget, budget float64, now time.Time) models.DealerReport {
+	return models.DealerReport{
 		Dealer: models.DealerInfo{
 			Name:      target.Name,
 			URL:       target.URL,
@@ -36,24 +33,22 @@ func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport 
 			Location:  "Sorel-Tracy, QC",
 			PriceNote: "Pre-tax; Quebec TVQ + TPS ≈ 14.975% adds ~$1,200–$2,200",
 		},
-		Date:   time.Now(),
+		Date:   now,
 		Budget: budget,
 	}
+}
 
-	var mu sync.Mutex
+func parseSM360Document(doc *goquery.Document, target models.CrawlTarget, budget float64, now time.Time) models.DealerReport {
+	report := newSM360Report(target, budget, now)
+	baseOrigin := origin(target.URL)
 	vehicleSeen := make(map[string]bool)
 
-	c := colly.NewCollector(
-		colly.AllowedDomains(allowedDomains([]models.CrawlTarget{target})...),
-		colly.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
-	)
-
-	c.OnHTML("article.inventory-list-layout-alpha", func(e *colly.HTMLElement) {
+	doc.Find("article.inventory-list-layout-alpha").Each(func(_ int, article *goquery.Selection) {
 		v := models.Vehicle{}
 
-		e.DOM.Find(".inventory-list-layout-alpha__preview-name").Each(func(_ int, s *goquery.Selection) {
+		article.Find(".inventory-list-layout-alpha__preview-name").Each(func(_ int, s *goquery.Selection) {
 			text := strings.TrimSpace(s.Text())
-			if href, exists := s.Attr("href"); exists {
+			if href, exists := listingHref(s); exists {
 				v.URL = resolveURL(baseOrigin, href)
 			}
 			parts := strings.Fields(text)
@@ -65,11 +60,11 @@ func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport 
 				v.Make = strings.Join(parts[1:], " ")
 			}
 		})
-		e.DOM.Find(".inventory-list-layout-alpha__model-trim").Each(func(_ int, s *goquery.Selection) {
+		article.Find(".inventory-list-layout-alpha__model-trim").Each(func(_ int, s *goquery.Selection) {
 			v.Model = strings.TrimSpace(s.Text())
 		})
 
-		e.DOM.Find(".vehicle-cash-purchase-selling-price__value").Each(func(_ int, s *goquery.Selection) {
+		article.Find(".vehicle-cash-purchase-selling-price__value").Each(func(_ int, s *goquery.Selection) {
 			priceStr := strings.ReplaceAll(strings.TrimSpace(s.Text()), ",", "")
 			priceStr = strings.ReplaceAll(priceStr, "$", "")
 			price, err := strconv.ParseFloat(priceStr, 64)
@@ -78,11 +73,11 @@ func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport 
 			}
 		})
 
-		e.DOM.Find(".inventory-list-layout-alpha__vin span:last-child").Each(func(_ int, s *goquery.Selection) {
+		article.Find(".inventory-list-layout-alpha__vin span:last-child").Each(func(_ int, s *goquery.Selection) {
 			v.VIN = strings.TrimSpace(s.Text())
 		})
 
-		articleText := e.DOM.Text()
+		articleText := article.Text()
 		if m := sm360KmRegex.FindStringSubmatch(articleText); len(m) > 1 {
 			kmStr := strings.ReplaceAll(m[1], ",", "")
 			km, err := strconv.ParseFloat(kmStr, 64)
@@ -95,14 +90,12 @@ func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport 
 		v.Fuel = extractSM360Fuel(articleText)
 		v.Transmission = "Automatic"
 
-		mu.Lock()
 		report.TotalCount++
 		key := v.VIN
 		if key == "" {
-			key = strings.TrimSpace(e.DOM.Text())
+			key = strings.TrimSpace(article.Text())
 		}
 		if vehicleSeen[key] {
-			mu.Unlock()
 			return
 		}
 		vehicleSeen[key] = true
@@ -110,20 +103,16 @@ func scrapeSM360(target models.CrawlTarget, budget float64) models.DealerReport 
 		if v.Price > 0 && v.Price <= budget {
 			report.Vehicles = append(report.Vehicles, v)
 		}
-		mu.Unlock()
 	})
-
-	c.OnRequest(func(r *colly.Request) {
-		log.Printf("Visiting SM360: %s", r.URL.String())
-	})
-
-	if err := c.Visit(target.URL); err != nil {
-		log.Printf("Error visiting %s: %v", target.URL, err)
-		return report
-	}
-	c.Wait()
 
 	return report
+}
+
+func listingHref(s *goquery.Selection) (string, bool) {
+	if href, exists := s.Attr("href"); exists {
+		return href, true
+	}
+	return s.Find("a").Attr("href")
 }
 
 func extractSM360Drivetrain(text string) string {
@@ -145,20 +134,20 @@ func extractSM360Drivetrain(text string) string {
 
 func extractSM360Fuel(text string) string {
 	lower := strings.ToLower(text)
-	if strings.Contains(lower, "gasoline") || strings.Contains(lower, "gas") {
-		return "Gas"
-	}
-	if strings.Contains(lower, "diesel") {
-		return "Diesel"
-	}
-	if strings.Contains(lower, "hybrid") {
-		return "Hybrid"
+	if strings.Contains(lower, "plug-in hybrid") || strings.Contains(lower, "phev") {
+		return "PHEV"
 	}
 	if strings.Contains(lower, "electric") {
 		return "Electric"
 	}
-	if strings.Contains(lower, "plug-in hybrid") || strings.Contains(lower, "phev") {
-		return "PHEV"
+	if strings.Contains(lower, "hybrid") {
+		return "Hybrid"
+	}
+	if strings.Contains(lower, "diesel") {
+		return "Diesel"
+	}
+	if strings.Contains(lower, "gasoline") || strings.Contains(lower, "gas") {
+		return "Gas"
 	}
 	return ""
 }

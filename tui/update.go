@@ -49,9 +49,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dashboard.dealerCount = msg.dealerCount
 		m.dashboard.lastScrape = msg.lastScrape
 		m.dashboard.dealers = msg.dealers
+		if m.dashboard.dealerCursor >= len(msg.dealers) {
+			m.dashboard.dealerCursor = maxInt(0, len(msg.dealers)-1)
+		}
 		m.dashboard.loading = false
 
 	case scrapeProgressMsg:
+		if m.state != stateScrape {
+			return m, nil
+		}
 		return handleScrapeProgress(m, msg)
 
 	case scrapeDoneMsg:
@@ -127,20 +133,15 @@ func updateDashboard(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrape = scrapeModel{
 			statuses: make([]scrapeStatus, len(m.app.Targets)),
 		}
+		cmds := make([]tea.Cmd, 0, len(m.app.Targets))
 		for i, t := range m.app.Targets {
-			m.scrape.statuses[i] = scrapeStatus{name: t.Name, status: "waiting"}
+			m.scrape.statuses[i] = scrapeStatus{name: t.Name, status: "scraping"}
+			cmds = append(cmds, runScrapeOne(m.app, i, t, m.budget))
 		}
-		m.scrape.idx = 0
-		return m, runScrapeOne(m.app, m.app.Targets[0], m.budget)
+		return m, tea.Batch(cmds...)
 
 	case key.Matches(msg, m.keymap.search):
-		m.state = stateSearch
-		m.search.active = true
-		m.search.input.Focus()
-		m.search.input.SetValue("")
-		m.search.results = nil
-		m.search.cursor = 0
-		return m, textinput.Blink
+		return startSearch(m, stateDashboard)
 
 	case key.Matches(msg, m.keymap.filterFav):
 		m.dashboard.showFav = !m.dashboard.showFav
@@ -163,11 +164,15 @@ func updateDashboard(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				v := m.dashboard.favoriteVehicles[idx]
 				m.state = stateVehicle
-				m.vehicle = vehicleModel{vehicle: v}
+				m.vehicle = vehicleModel{vehicle: v, returnState: stateDashboard}
 				return m, loadVehicleDetail(m.app, v.ID)
 			}
 		} else if len(m.dashboard.dealers) > 0 {
-			return selectDealer(m, m.dashboard.dealers[0])
+			idx := m.dashboard.dealerCursor
+			if idx >= len(m.dashboard.dealers) {
+				idx = len(m.dashboard.dealers) - 1
+			}
+			return selectDealer(m, m.dashboard.dealers[idx])
 		}
 
 	case key.Matches(msg, m.keymap.favorite):
@@ -195,10 +200,16 @@ func updateDashboard(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.dashboard.favCursor++
 				}
 			}
-		} else if len(key) == 1 && key >= "1" && key <= "9" {
-			idx := int(key[0] - '1')
-			if idx < len(m.dashboard.dealers) {
-				return selectDealer(m, m.dashboard.dealers[idx])
+		} else {
+			switch key {
+			case "up", "k":
+				if m.dashboard.dealerCursor > 0 {
+					m.dashboard.dealerCursor--
+				}
+			case "down", "j":
+				if m.dashboard.dealerCursor < len(m.dashboard.dealers)-1 {
+					m.dashboard.dealerCursor++
+				}
 			}
 		}
 	}
@@ -210,6 +221,17 @@ func selectDealer(m model, dealer Dealer) (tea.Model, tea.Cmd) {
 	m.state = stateDealer
 	m.dealer = dealerModel{dealer: dealer, cursor: 0}
 	return m, loadDealerVehicles(m.app, dealer.ID, m.budget)
+}
+
+func startSearch(m model, returnState viewState) (tea.Model, tea.Cmd) {
+	m.state = stateSearch
+	m.search.active = true
+	m.search.returnState = returnState
+	m.search.input.Focus()
+	m.search.input.SetValue("")
+	m.search.results = nil
+	m.search.cursor = 0
+	return m, textinput.Blink
 }
 
 func updateDealer(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -232,13 +254,7 @@ func updateDealer(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.dealer.cursor = 0
 
 	case key.Matches(msg, m.keymap.search):
-		m.state = stateSearch
-		m.search.active = true
-		m.search.input.Focus()
-		m.search.input.SetValue("")
-		m.search.results = nil
-		m.search.cursor = 0
-		return m, textinput.Blink
+		return startSearch(m, stateDealer)
 
 	case key.Matches(msg, m.keymap.reports):
 		m.status = "Generating reports..."
@@ -261,7 +277,7 @@ func updateDealer(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		v := vehicles[m.dealer.cursor]
 		m.state = stateVehicle
-		m.vehicle = vehicleModel{vehicle: v}
+		m.vehicle = vehicleModel{vehicle: v, returnState: stateDealer}
 		return m, loadVehicleDetail(m.app, v.ID)
 	}
 
@@ -271,12 +287,22 @@ func updateDealer(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func updateVehicle(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keymap.back):
-		if m.dashboard.showFav {
+		switch m.vehicle.returnState {
+		case stateSearch:
+			m.state = stateSearch
+			m.search.active = true
+			m.search.input.Focus()
+			return m, textinput.Blink
+		case stateDashboard:
 			m.state = stateDashboard
-			return m, loadFavoriteVehicles(m.app, m.budget)
+			if m.dashboard.showFav {
+				return m, loadFavoriteVehicles(m.app, m.budget)
+			}
+			return m, loadStats(m.app, m.budget)
+		default:
+			m.state = stateDealer
+			return m, loadDealerVehicles(m.app, m.dealer.dealer.ID, m.budget)
 		}
-		m.state = stateDealer
-		return m, loadDealerVehicles(m.app, m.dealer.dealer.ID, m.budget)
 
 	case key.Matches(msg, m.keymap.favorite):
 		if err := m.app.ToggleFavorite(m.vehicle.vehicle.ID); err == nil {
@@ -310,10 +336,16 @@ func updateScrape(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func updateSearch(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keymap.back):
-		m.state = stateDashboard
 		m.search.active = false
 		m.search.input.Blur()
-		return m, loadStats(m.app, m.budget)
+		switch m.search.returnState {
+		case stateDealer:
+			m.state = stateDealer
+			return m, nil
+		default:
+			m.state = stateDashboard
+			return m, loadStats(m.app, m.budget)
+		}
 
 	case key.Matches(msg, m.keymap.enter):
 		if len(m.search.results) > 0 {
@@ -321,7 +353,7 @@ func updateSearch(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.state = stateVehicle
 			m.search.active = false
 			m.search.input.Blur()
-			m.vehicle = vehicleModel{vehicle: v}
+			m.vehicle = vehicleModel{vehicle: v, returnState: stateSearch}
 			return m, loadVehicleDetail(m.app, v.ID)
 		}
 
@@ -354,21 +386,27 @@ func updateSearch(m model, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func handleScrapeProgress(m model, msg scrapeProgressMsg) (tea.Model, tea.Cmd) {
-	s := m.scrape.statuses[m.scrape.idx]
+	if msg.index < 0 || msg.index >= len(m.scrape.statuses) {
+		return m, nil
+	}
+
+	s := m.scrape.statuses[msg.index]
+	if s.status == "done" {
+		return m, nil
+	}
 	s.status = "done"
 	s.total = msg.total
 	s.budget = msg.inBudget
 	s.err = msg.err
-	m.scrape.statuses[m.scrape.idx] = s
+	m.scrape.statuses[msg.index] = s
 
-	m.scrape.idx++
-	if m.scrape.idx >= len(m.app.Targets) {
+	m.scrape.completed++
+	if m.scrape.completed >= len(m.scrape.statuses) {
 		m.scrape.done = true
 		return m, func() tea.Msg { return scrapeDoneMsg{} }
 	}
 
-	m.scrape.statuses[m.scrape.idx].status = "scraping"
-	return m, runScrapeOne(m.app, m.app.Targets[m.scrape.idx], m.budget)
+	return m, nil
 }
 
 func refreshVehicleViewport(m *model) {

@@ -1,8 +1,11 @@
 package storage
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"market/models"
@@ -12,6 +15,13 @@ import (
 
 type Store struct {
 	db *sql.DB
+}
+
+const sqliteTimeLayout = "2006-01-02 15:04:05"
+
+var sqliteTimeLayouts = []string{
+	sqliteTimeLayout,
+	time.RFC3339,
 }
 
 type sqlExecutor interface {
@@ -171,7 +181,7 @@ func (s *Store) SaveScrape(report models.DealerReport, scraperType models.Scrape
 	}
 	defer tx.Rollback()
 
-	recordedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
+	recordedAt := time.Now().UTC().Format(sqliteTimeLayout)
 	dealerID, err := upsertDealer(tx, report.Dealer.Name,
 		models.DisplayDealerName(report.Dealer.Name),
 		report.Dealer.URL, scraperType,
@@ -182,7 +192,7 @@ func (s *Store) SaveScrape(report models.DealerReport, scraperType models.Scrape
 
 	for _, v := range report.Vehicles {
 		if v.VIN == "" {
-			v.VIN = fmt.Sprintf("%s-%d-%s", report.Dealer.Name, v.Year, v.Stock)
+			v.VIN = generatedVehicleKey(report.Dealer.Name, v)
 		}
 		if err := upsertVehicle(tx, dealerID, v, recordedAt); err != nil {
 			return fmt.Errorf("upsert vehicle %s: %w", v.VIN, err)
@@ -234,7 +244,7 @@ func (s *Store) Dealers() ([]models.Dealer, error) {
 		}
 		dealers = append(dealers, d)
 	}
-	return dealers, nil
+	return dealers, rows.Err()
 }
 
 func (s *Store) Vehicles(dealerID int, budget float64) ([]models.VehicleRecord, error) {
@@ -325,10 +335,13 @@ func (s *Store) PriceHistory(vehicleID int) ([]models.PriceHistoryEntry, error) 
 		if err := rows.Scan(&e.Price, &e.KM, &recordedStr); err != nil {
 			return nil, err
 		}
-		e.RecordedAt, _ = time.Parse("2006-01-02 15:04:05", recordedStr)
+		e.RecordedAt, err = parseDBTime(recordedStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse recorded_at %q: %w", recordedStr, err)
+		}
 		entries = append(entries, e)
 	}
-	return entries, nil
+	return entries, rows.Err()
 }
 
 func (s *Store) DashboardStats(budget float64) (models.Stats, error) {
@@ -354,7 +367,10 @@ func (s *Store) DashboardStats(budget float64) (models.Stats, error) {
 		return models.Stats{}, err
 	}
 	if lastStr.Valid {
-		stats.LastScrape, _ = time.Parse("2006-01-02 15:04:05", lastStr.String)
+		stats.LastScrape, err = parseDBTime(lastStr.String)
+		if err != nil {
+			return models.Stats{}, fmt.Errorf("parse last scrape %q: %w", lastStr.String, err)
+		}
 	}
 
 	return stats, nil
@@ -381,8 +397,18 @@ func (s *Store) FavoriteVehicles(budget float64) ([]models.VehicleRecord, error)
 }
 
 func (s *Store) ToggleFavorite(vehicleID int) error {
-	_, err := s.db.Exec("UPDATE vehicles SET is_favorite = CASE WHEN is_favorite THEN 0 ELSE 1 END WHERE id = ?", vehicleID)
-	return err
+	result, err := s.db.Exec("UPDATE vehicles SET is_favorite = CASE WHEN is_favorite THEN 0 ELSE 1 END WHERE id = ?", vehicleID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("vehicle %d not found", vehicleID)
+	}
+	return nil
 }
 
 func (s *Store) DealerInventoryCount(dealerID int) (int, error) {
@@ -405,9 +431,53 @@ func scanVehicles(rows *sql.Rows) ([]models.VehicleRecord, error) {
 			return nil, err
 		}
 		v.IsFavorite = isFav == 1
-		v.FirstSeen, _ = time.Parse("2006-01-02 15:04:05", firstSeenStr)
-		v.LastSeen, _ = time.Parse("2006-01-02 15:04:05", lastSeenStr)
+		var err error
+		v.FirstSeen, err = parseDBTime(firstSeenStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse first_seen %q: %w", firstSeenStr, err)
+		}
+		v.LastSeen, err = parseDBTime(lastSeenStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse last_seen %q: %w", lastSeenStr, err)
+		}
 		vehicles = append(vehicles, v)
 	}
-	return vehicles, nil
+	return vehicles, rows.Err()
+}
+
+func parseDBTime(value string) (time.Time, error) {
+	var lastErr error
+	for _, layout := range sqliteTimeLayouts {
+		parsed, err := time.Parse(layout, value)
+		if err == nil {
+			return parsed, nil
+		}
+		lastErr = err
+	}
+	return time.Time{}, lastErr
+}
+
+func generatedVehicleKey(dealerName string, v models.Vehicle) string {
+	identityParts := []string{dealerName}
+	switch {
+	case strings.TrimSpace(v.VIN) != "":
+		identityParts = append(identityParts, "vin", strings.TrimSpace(v.VIN))
+	case strings.TrimSpace(v.Stock) != "":
+		identityParts = append(identityParts, "stock", strings.TrimSpace(v.Stock))
+	case strings.TrimSpace(v.URL) != "":
+		identityParts = append(identityParts, "url", strings.TrimSpace(v.URL))
+	default:
+		identityParts = append(identityParts,
+			"fields",
+			fmt.Sprintf("%d", v.Year),
+			strings.TrimSpace(v.Make),
+			strings.TrimSpace(v.Model),
+			strings.TrimSpace(v.Trim),
+			fmt.Sprintf("%.0f", v.Price),
+			fmt.Sprintf("%.0f", v.KM),
+		)
+	}
+
+	sum := sha256.Sum256([]byte(strings.Join(identityParts, "|")))
+	return "generated-" + hex.EncodeToString(sum[:8])
 }

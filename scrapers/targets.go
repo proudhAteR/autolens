@@ -7,6 +7,7 @@ import "market/models"
 // parser logic. Add a new ScraperKind only when the dealer's inventory HTML is
 // from a different platform.
 var DefaultTargets = []models.CrawlTarget{
+	{Name: "olivier-hyundai", URL: "https://www.olivierhyundaisoreltracy.com/used/search.html", Scraper: models.ScraperD2C},
 	{Name: "olivier-kia", URL: "https://www.olivierkiasoreltracy.com/used/search.html", Scraper: models.ScraperD2C},
 	{Name: "pierre-lefebvre-toyota", URL: "https://www.lefebvre-toyota.ca/used/search.html", Scraper: models.ScraperD2C},
 	{Name: "volkswagen-sorel-tracy", URL: "https://www.vwsoreltracy.ca/used/search.html", Scraper: models.ScraperD2C},

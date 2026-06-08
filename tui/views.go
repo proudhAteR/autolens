@@ -40,12 +40,12 @@ func renderDashboard(m model) string {
 			sections = append(sections, panelStyle.Width(w).Render(dimText.Render("No favorites yet — mark vehicles with [f]")))
 		}
 	} else if len(m.dashboard.dealers) > 0 {
-		sections = append(sections, renderDashboardDealers(m.dashboard.dealers, w))
+		sections = append(sections, renderDashboardDealers(m.dashboard.dealers, m.dashboard.dealerCursor, w))
 	}
 	if m.status != "" {
 		sections = append(sections, renderStatus(m.status, w))
 	}
-	sections = append(sections, renderFooter("[1-9] select  |  [s] scrape  |  [/] search  |  [r] reports  |  [F] favs  |  [q] quit", w))
+	sections = append(sections, renderFooter("[up/down] select  |  [enter] open  |  [s] scrape  |  [/] search  |  [r] reports  |  [F] favs  |  [q] quit", w))
 
 	return pageStyle.Render(strings.Join(sections, "\n\n"))
 }
@@ -107,10 +107,10 @@ func renderStats(m model, width int) string {
 	return panelStyle.Width(width).Render(strings.Join(rows, "\n"))
 }
 
-func renderDashboardDealers(dealers []Dealer, width int) string {
+func renderDashboardDealers(dealers []Dealer, cursor, width int) string {
 	inner := maxInt(24, width-6)
 	rows := []string{
-		sectionTitle("Dealerships", "number keys open a source", inner),
+		sectionTitle("Dealerships", "up/down choose, enter open", inner),
 		dimText.Render(repeatLine("-", inner)),
 	}
 
@@ -119,20 +119,23 @@ func renderDashboardDealers(dealers []Dealer, width int) string {
 	rowW := maxInt(12, inner)
 
 	for i, d := range dealers {
-		badge := numberBadge.Render(fmt.Sprintf("%d", i+1))
-		nameW := maxInt(8, rowW-lipgloss.Width(badge)-2)
-		line := badge + "  " + truncateText(dealerName(d), nameW)
+		mark := " "
+		if i == cursor {
+			mark = ">"
+		}
+		nameW := maxInt(8, rowW-3)
+		line := mark + "  " + truncateText(dealerName(d), nameW)
 		if showMeta {
 			meta := dealerMeta(d)
 			if meta == "" {
 				meta = "inventory source"
 			}
-			nameW = maxInt(8, rowW-lipgloss.Width(badge)-metaW-4)
-			left := badge + "  " + truncateText(dealerName(d), nameW)
+			nameW = maxInt(8, rowW-metaW-5)
+			left := mark + "  " + truncateText(dealerName(d), nameW)
 			right := dimText.Render(truncateText(meta, metaW))
 			line = spread(left, right, rowW)
 		}
-		rows = append(rows, normalRow.Width(rowW).Render(truncateText(line, rowW)))
+		rows = append(rows, renderTableRow(line, rowW, i == cursor))
 	}
 
 	return panelStyle.Width(width).Render(strings.Join(rows, "\n"))

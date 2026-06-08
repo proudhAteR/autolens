@@ -50,8 +50,8 @@ func defaultKeymap() keymap {
 
 type (
 	scrapeProgressMsg struct {
+		index      int
 		dealerName string
-		done       bool
 		total      int
 		inBudget   int
 		err        string
@@ -59,7 +59,7 @@ type (
 	scrapeDoneMsg       struct{}
 	vehiclesMsg         struct{ vehicles []Vehicle }
 	favoriteVehiclesMsg struct{ vehicles []Vehicle }
-	vehicleDetailMsg struct {
+	vehicleDetailMsg    struct {
 		vehicle Vehicle
 		history []PriceHistoryEntry
 	}
@@ -104,6 +104,7 @@ type dashboardModel struct {
 	dealerCount      int
 	lastScrape       string
 	dealers          []Dealer
+	dealerCursor     int
 	favoriteVehicles []Vehicle
 	showFav          bool
 	favCursor        int
@@ -120,17 +121,18 @@ type dealerModel struct {
 }
 
 type vehicleModel struct {
-	vehicle  Vehicle
-	history  []PriceHistoryEntry
-	viewport viewport.Model
-	ready    bool
-	status   string
+	vehicle     Vehicle
+	history     []PriceHistoryEntry
+	viewport    viewport.Model
+	ready       bool
+	status      string
+	returnState viewState
 }
 
 type scrapeModel struct {
-	statuses []scrapeStatus
-	idx      int
-	done     bool
+	statuses  []scrapeStatus
+	completed int
+	done      bool
 }
 
 type scrapeStatus struct {
@@ -142,10 +144,11 @@ type scrapeStatus struct {
 }
 
 type searchModel struct {
-	input   textinput.Model
-	results []Vehicle
-	active  bool
-	cursor  int
+	input       textinput.Model
+	results     []Vehicle
+	active      bool
+	cursor      int
+	returnState viewState
 }
 
 func New(app App, budget float64) tea.Model {

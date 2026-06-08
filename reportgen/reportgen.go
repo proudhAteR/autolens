@@ -2,6 +2,7 @@ package reportgen
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +46,14 @@ func formatKM(km float64) string {
 }
 
 func GenerateFromStore(store *storage.Store, budget float64) (string, error) {
+	return GenerateFromStoreAt(store, budget, currentDate)
+}
+
+func GenerateFromStoreAt(store *storage.Store, budget float64, now func() time.Time) (string, error) {
+	if now == nil {
+		now = currentDate
+	}
+	generatedAt := now()
 	dealers, err := store.Dealers()
 	if err != nil {
 		return "", fmt.Errorf("get dealers: %w", err)
@@ -94,7 +103,7 @@ func GenerateFromStore(store *storage.Store, budget float64) (string, error) {
 
 		r := models.DealerReport{
 			Dealer:     dealerInfo,
-			Date:       currentDate(),
+			Date:       generatedAt,
 			Budget:     budget,
 			Vehicles:   vList,
 			TotalCount: total,
@@ -107,7 +116,7 @@ func GenerateFromStore(store *storage.Store, budget float64) (string, error) {
 		reports = append(reports, r)
 	}
 
-	if err := GenerateMaster(reports); err != nil {
+	if err := GenerateMasterAt(reports, generatedAt); err != nil {
 		return "", fmt.Errorf("generate master: %w", err)
 	}
 
@@ -128,106 +137,138 @@ func GenerateReport(report models.DealerReport) (string, error) {
 	}
 	defer f.Close()
 
-	writeReport(f, report)
+	if err := WriteReport(f, report); err != nil {
+		return "", fmt.Errorf("write report: %w", err)
+	}
 	return filename, nil
 }
 
 func GenerateMaster(reports []models.DealerReport) error {
+	return GenerateMasterAt(reports, currentDate())
+}
+
+func GenerateMasterAt(reports []models.DealerReport, generatedAt time.Time) error {
+	if err := os.MkdirAll(OutputDir, 0755); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
+
 	f, err := os.Create(filepath.Join(OutputDir, "README.md"))
 	if err != nil {
 		return fmt.Errorf("create master report: %w", err)
 	}
 	defer f.Close()
 
-	fmt.Fprintf(f, "# Used Car Inventory Report\n\n")
-	fmt.Fprintf(f, "**Generated:** %s\n\n", formatDate(currentDate()))
+	if err := WriteMaster(f, reports, generatedAt); err != nil {
+		return fmt.Errorf("write master report: %w", err)
+	}
+	return nil
+}
+
+type markdownWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (w *markdownWriter) printf(format string, args ...any) {
+	if w.err != nil {
+		return
+	}
+	_, w.err = fmt.Fprintf(w.w, format, args...)
+}
+
+func WriteMaster(out io.Writer, reports []models.DealerReport, generatedAt time.Time) error {
+	w := markdownWriter{w: out}
+
+	w.printf("# Used Car Inventory Report\n\n")
+	w.printf("**Generated:** %s\n\n", formatDate(generatedAt))
 
 	if len(reports) > 0 {
-		fmt.Fprintf(f, "**Budget:** ≤ %s CAD\n\n", formatPrice(reports[0].Budget))
+		w.printf("**Budget:** ≤ %s CAD\n\n", formatPrice(reports[0].Budget))
 	}
 
-	fmt.Fprintf(f, "## Dealerships\n\n")
-	fmt.Fprintf(f, "| Dealership | Vehicles in Budget | Total Inventory | Report |\n")
-	fmt.Fprintf(f, "|------------|-------------------:|----------------:|--------|\n")
+	w.printf("## Dealerships\n\n")
+	w.printf("| Dealership | Vehicles in Budget | Total Inventory | Report |\n")
+	w.printf("|------------|-------------------:|----------------:|--------|\n")
 
 	totalInBudget := 0
 	totalInventory := 0
 	for _, r := range reports {
-		title := models.DisplayDealerName(r.Dealer.Name)
+		title := markdownCell(models.DisplayDealerName(r.Dealer.Name))
 		link := strings.NewReplacer(" ", "-", "_", "-", "--", "-").Replace(strings.ToLower(r.Dealer.Name)) + ".report.md"
-		fmt.Fprintf(f, "| %s | **%d** | %d | [View](%s) |\n",
+		w.printf("| %s | **%d** | %d | [View](%s) |\n",
 			title, len(r.Vehicles), r.TotalCount, link)
 		totalInBudget += len(r.Vehicles)
 		totalInventory += r.TotalCount
 	}
 
-	fmt.Fprintf(f, "\n")
-	fmt.Fprintf(f, "| **Total** | **%d** | %d | |\n", totalInBudget, totalInventory)
+	w.printf("\n")
+	w.printf("| **Total** | **%d** | %d | |\n", totalInBudget, totalInventory)
 
-	fmt.Fprintf(f, "\n---\n\n")
-	fmt.Fprintf(f, "Each dealership report contains full details — price brackets, feature lists, VINs, and summary statistics.\n")
+	w.printf("\n---\n\n")
+	w.printf("Each dealership report contains full details — price brackets, feature lists, VINs, and summary statistics.\n")
 
-	return nil
+	return w.err
 }
 
-func writeReport(f *os.File, r models.DealerReport) {
+func WriteReport(out io.Writer, r models.DealerReport) error {
+	w := markdownWriter{w: out}
 	title := models.DisplayDealerName(r.Dealer.Name)
-	fmt.Fprintf(f, "# %s — Used Car Inventory Report\n", title)
-	fmt.Fprintf(f, "**Date:** %s | **Budget:** ≤ %s CAD\n\n", formatDate(r.Date), formatPrice(r.Budget))
+	w.printf("# %s — Used Car Inventory Report\n", title)
+	w.printf("**Date:** %s | **Budget:** ≤ %s CAD\n\n", formatDate(r.Date), formatPrice(r.Budget))
 
-	fmt.Fprintf(f, "## Dealership Info\n")
-	fmt.Fprintf(f, "- **Site:** %s\n", r.Dealer.URL)
+	w.printf("## Dealership Info\n")
+	w.printf("- **Site:** %s\n", r.Dealer.URL)
 	if r.Dealer.Location != "" {
-		fmt.Fprintf(f, "- **Location:** %s\n", r.Dealer.Location)
+		w.printf("- **Location:** %s\n", r.Dealer.Location)
 	}
 	if r.Dealer.Group != "" {
-		fmt.Fprintf(f, "- **Group:** %s\n", r.Dealer.Group)
+		w.printf("- **Group:** %s\n", r.Dealer.Group)
 	}
 	if r.Dealer.PriceNote != "" {
-		fmt.Fprintf(f, "- **Price note:** %s\n", r.Dealer.PriceNote)
+		w.printf("- **Price note:** %s\n", r.Dealer.PriceNote)
 	}
-	fmt.Fprintf(f, "\n---\n\n")
+	w.printf("\n---\n\n")
 
 	sort.Slice(r.Vehicles, func(i, j int) bool {
 		return r.Vehicles[i].Price < r.Vehicles[j].Price
 	})
 
 	if len(r.Vehicles) == 0 {
-		fmt.Fprintf(f, "## Result: ❌ No Vehicles Under %s\n\n", formatPrice(r.Budget))
-		fmt.Fprintf(f, "No vehicles found within the budget of %s at this dealership.\n\n", formatPrice(r.Budget))
-		fmt.Fprintf(f, "---\n\n")
-		writeSummary(f, r)
-		return
+		w.printf("## Result: ❌ No Vehicles Under %s\n\n", formatPrice(r.Budget))
+		w.printf("No vehicles found within the budget of %s at this dealership.\n\n", formatPrice(r.Budget))
+		w.printf("---\n\n")
+		writeSummary(&w, r)
+		return w.err
 	}
 
-	fmt.Fprintf(f, "## Vehicles Within Budget (%d found)\n\n", len(r.Vehicles))
+	w.printf("## Vehicles Within Budget (%d found)\n\n", len(r.Vehicles))
 
 	brackets := priceBrackets(r.Vehicles)
 	for _, bracket := range brackets {
-		fmt.Fprintf(f, "### %s – %s\n", formatPrice(float64(bracket.Min)), formatPrice(float64(bracket.Max)))
-		fmt.Fprintf(f, "| Vehicle | Price | KM | Drivetrain | Highlights |\n")
-		fmt.Fprintf(f, "|---------|-------|----|------------|------------|\n")
+		w.printf("### %s – %s\n", formatPrice(float64(bracket.Min)), formatPrice(float64(bracket.Max)))
+		w.printf("| Vehicle | Price | KM | Drivetrain | Highlights |\n")
+		w.printf("|---------|-------|----|------------|------------|\n")
 
 		for _, v := range bracket.Vehicles {
 			highlights := buildHighlights(v)
-			vehicleLink := fmt.Sprintf("**%s**", models.VehicleDisplayName(v))
-			fmt.Fprintf(f, "| %s | %s | %s | %s | %s |\n",
+			vehicleLink := fmt.Sprintf("**%s**", markdownCell(models.VehicleDisplayName(v)))
+			w.printf("| %s | %s | %s | %s | %s |\n",
 				vehicleLink,
 				formatPrice(v.Price),
 				formatKM(v.KM),
-				v.Drivetrain,
-				highlights,
+				markdownCell(v.Drivetrain),
+				markdownCell(highlights),
 			)
 		}
-		fmt.Fprintf(f, "\n")
+		w.printf("\n")
 	}
 
-	fmt.Fprintf(f, "---\n\n")
+	w.printf("---\n\n")
 
-	fmt.Fprintf(f, "## Full Feature Details\n\n")
+	w.printf("## Full Feature Details\n\n")
 	for _, v := range r.Vehicles {
 		title := fmt.Sprintf("%s — %s", models.VehicleDisplayName(v), formatPrice(v.Price))
-		fmt.Fprintf(f, "### %s\n", title)
+		w.printf("### %s\n", title)
 
 		details := []string{}
 		details = append(details, fmt.Sprintf("- **KM:** %s", formatKM(v.KM)))
@@ -237,42 +278,43 @@ func writeReport(f *os.File, r models.DealerReport) {
 		if v.Drivetrain != "" {
 			details = append(details, "**Drivetrain:** "+v.Drivetrain)
 		}
-		fmt.Fprintf(f, "%s\n", strings.Join(details, " | "))
+		w.printf("%s\n", strings.Join(details, " | "))
 
 		if v.Engine != "" {
-			fmt.Fprintf(f, "- **Engine:** %s\n", v.Engine)
+			w.printf("- **Engine:** %s\n", v.Engine)
 		}
 		if v.Fuel != "" {
-			fmt.Fprintf(f, "- **Fuel:** %s\n", v.Fuel)
+			w.printf("- **Fuel:** %s\n", v.Fuel)
 		}
 		if v.Color != "" {
-			fmt.Fprintf(f, "- **Color:** %s\n", v.Color)
+			w.printf("- **Color:** %s\n", v.Color)
 		}
 		if v.Stock != "" {
-			fmt.Fprintf(f, "- **Stock:** %s\n", v.Stock)
+			w.printf("- **Stock:** %s\n", v.Stock)
 		}
 		if v.VIN != "" {
-			fmt.Fprintf(f, "- **VIN:** %s\n", v.VIN)
+			w.printf("- **VIN:** %s\n", v.VIN)
 		}
 		if v.Features != "" {
-			fmt.Fprintf(f, "- **Features:** %s\n", v.Features)
+			w.printf("- **Features:** %s\n", v.Features)
 		}
 		if v.Financing != "" {
-			fmt.Fprintf(f, "- **Financing:** %s\n", v.Financing)
+			w.printf("- **Financing:** %s\n", v.Financing)
 		}
-		fmt.Fprintf(f, "\n")
+		w.printf("\n")
 	}
 
-	fmt.Fprintf(f, "---\n\n")
-	writeSummary(f, r)
+	w.printf("---\n\n")
+	writeSummary(&w, r)
+	return w.err
 }
 
-func writeSummary(f *os.File, r models.DealerReport) {
-	fmt.Fprintf(f, "## Summary\n")
-	fmt.Fprintf(f, "| Stat | Value |\n")
-	fmt.Fprintf(f, "|------|-------|\n")
-	fmt.Fprintf(f, "| Total used inventory | %d vehicles |\n", r.TotalCount)
-	fmt.Fprintf(f, "| Pass filter (≤%s) | **%d vehicles** |\n", formatPrice(r.Budget), len(r.Vehicles))
+func writeSummary(w *markdownWriter, r models.DealerReport) {
+	w.printf("## Summary\n")
+	w.printf("| Stat | Value |\n")
+	w.printf("|------|-------|\n")
+	w.printf("| Total used inventory | %d vehicles |\n", r.TotalCount)
+	w.printf("| Pass filter (≤%s) | **%d vehicles** |\n", formatPrice(r.Budget), len(r.Vehicles))
 
 	if len(r.Vehicles) > 0 {
 		minPrice, maxPrice := r.Vehicles[0].Price, r.Vehicles[0].Price
@@ -289,12 +331,12 @@ func writeSummary(f *os.File, r models.DealerReport) {
 			}
 		}
 		if maxPrice > minPrice {
-			fmt.Fprintf(f, "| Price range of qualified | %s – %s |\n", formatPrice(minPrice), formatPrice(maxPrice))
+			w.printf("| Price range of qualified | %s – %s |\n", formatPrice(minPrice), formatPrice(maxPrice))
 		} else {
-			fmt.Fprintf(f, "| Price of qualified | %s |\n", formatPrice(minPrice))
+			w.printf("| Price of qualified | %s |\n", formatPrice(minPrice))
 		}
-		fmt.Fprintf(f, "| Best km in budget | %s |\n", formatKM(bestKM))
-		fmt.Fprintf(f, "| Best price | %s |\n", formatPrice(minPrice))
+		w.printf("| Best km in budget | %s |\n", formatKM(bestKM))
+		w.printf("| Best price | %s |\n", formatPrice(minPrice))
 	}
 }
 
@@ -341,4 +383,11 @@ func buildHighlights(v models.Vehicle) string {
 		parts = append(parts, v.Engine)
 	}
 	return strings.Join(parts, ", ")
+}
+
+func markdownCell(s string) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return strings.TrimSpace(s)
 }

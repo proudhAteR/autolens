@@ -8,7 +8,7 @@ The app has five practical layers:
 - `models/` contains the shared domain vocabulary: dealers, vehicles, scraper kinds, reports, stats, and display helpers.
 - `scrapers/` contains dealer targets plus one parser per website platform.
 - `storage/` owns SQLite schema, queries, transactions, favorites, and price history.
-- `reports/` builds Markdown reports from stored inventory.
+- `reportgen/` builds Markdown reports from stored inventory.
 - `tui/` owns terminal UI state and rendering. It talks to the rest of the app through `tui.App`.
 
 ## Scraper Types
@@ -27,7 +27,7 @@ The differentiation exists because one parser per platform is more stable than o
 - Add a platform parser: add a `ScraperKind` in `models/models.go`, implement a parser in `scrapers/`, and register it in `scrapers/scrapers.go`.
 - Change TUI behavior: edit files under `tui/`; avoid direct database or scraper imports there.
 - Change persistence behavior: edit `storage/storage.go`.
-- Change report output: edit `reports/report.go` or `reports/service.go`.
+- Change report output: edit `reportgen/reportgen.go`.
 
 ## Performance Notes
 

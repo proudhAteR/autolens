@@ -33,13 +33,13 @@ func loadStats(app App, budget float64) tea.Cmd {
 	}
 }
 
-func runScrapeOne(app App, target CrawlTarget, budget float64) tea.Cmd {
+func runScrapeOne(app App, index int, target CrawlTarget, budget float64) tea.Cmd {
 	return func() tea.Msg {
 		result := app.Scrape(target, budget)
 
 		return scrapeProgressMsg{
+			index:      index,
 			dealerName: target.Name,
-			done:       true,
 			total:      result.Total,
 			inBudget:   result.InBudget,
 			err:        result.Err,

@@ -1,2 +1,5 @@
 reports/**
 market.db
+market.db-*
+/market
+/bin/

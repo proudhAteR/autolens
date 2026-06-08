@@ -1,15 +1,20 @@
 package scrapers
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"net/url"
 	"strings"
+	"time"
 
 	"market/models"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/gocolly/colly"
 )
 
-type scrapeFunc func(models.CrawlTarget, float64) models.DealerReport
+type scrapeFunc func(models.CrawlTarget, float64) (models.DealerReport, error)
 
 // registry is the extension point for new website platforms. It keeps dealer
 // configuration separate from parsing strategy: many dealers can share one
@@ -24,7 +29,71 @@ func Scrape(target models.CrawlTarget, budget float64) (models.DealerReport, err
 	if !ok {
 		return models.DealerReport{}, fmt.Errorf("unknown scraper %q", target.Scraper)
 	}
-	return scraper(target, budget), nil
+	return scraper(target, budget)
+}
+
+// ScrapeHTML parses an already-fetched inventory document through the same
+// platform parser as Scrape. It is useful for deterministic fixture tests and
+// tools that fetch HTML through another transport.
+func ScrapeHTML(target models.CrawlTarget, budget float64, html string) (models.DealerReport, error) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
+	if err != nil {
+		return models.DealerReport{}, fmt.Errorf("parse fixture for %s: %w", target.Name, err)
+	}
+
+	switch target.Scraper {
+	case models.ScraperD2C:
+		return parseD2CDocument(doc, target, budget, time.Now()), nil
+	case models.ScraperSM360:
+		return parseSM360Document(doc, target, budget, time.Now()), nil
+	default:
+		return models.DealerReport{}, fmt.Errorf("unknown scraper %q", target.Scraper)
+	}
+}
+
+func fetchDocument(target models.CrawlTarget) (*goquery.Document, error) {
+	var body []byte
+	var responseErr error
+
+	c := colly.NewCollector(
+		colly.AllowedDomains(allowedDomains([]models.CrawlTarget{target})...),
+		colly.UserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"),
+	)
+
+	c.OnRequest(func(r *colly.Request) {
+		log.Printf("Visiting: %s", r.URL.String())
+	})
+	c.OnResponse(func(r *colly.Response) {
+		if r.StatusCode < 200 || r.StatusCode >= 300 {
+			responseErr = fmt.Errorf("unexpected status %d for %s", r.StatusCode, r.Request.URL)
+			return
+		}
+		body = append([]byte(nil), r.Body...)
+	})
+	c.OnError(func(r *colly.Response, err error) {
+		if r != nil && r.Request != nil {
+			responseErr = fmt.Errorf("visit %s: status %d: %w", r.Request.URL, r.StatusCode, err)
+			return
+		}
+		responseErr = err
+	})
+
+	if err := c.Visit(target.URL); err != nil {
+		return nil, fmt.Errorf("visit %s: %w", target.URL, err)
+	}
+	c.Wait()
+	if responseErr != nil {
+		return nil, responseErr
+	}
+	if len(body) == 0 {
+		return nil, fmt.Errorf("empty response from %s", target.URL)
+	}
+
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", target.URL, err)
+	}
+	return doc, nil
 }
 
 func allowedDomains(targets []models.CrawlTarget) []string {
