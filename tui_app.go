@@ -1,7 +1,7 @@
 package main
 
 import (
-	"market/reports"
+	"market/reportgen"
 	"market/scrapers"
 	"market/storage"
 	"market/tui"
@@ -43,7 +43,7 @@ func initApp(store *storage.Store) tui.App {
 			}
 		},
 		GenerateReports: func(budget float64) (string, error) {
-			return reports.GenerateFromStore(store, budget)
+			return reportgen.GenerateFromStore(store, budget)
 		},
 	}
 }
